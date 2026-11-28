@@ -39,6 +39,9 @@
   var HEADS = { txv: 'g3.c.txv', igst: 'IGST', cgst: 'CGST', sgst: 'SGST/UTGST', cess: 'g3.c.cess', inter: 'g3.c.inter', intra: 'g3.c.intra' };
 
   var DOCS = [], BIZ = [], META = {}, V = {}, AUTO = {}, S32 = [], WARN = [], SELLER = null, CARRY = null, M2B = {}, WK = null, GC = window.NSGst;
+  /* bring your own file (byof-gstr3b, 28 Nov 2026): FILE = { make(P) -> { A, s32, seller }, cash: { igst, cgst, sgst, cess } } set by g3files.js;
+     while it is set the boxes come from the person's files (sales register / Tally / GSTR-1, GSTR-2B, purchase register), not from saved bills */
+  var FILE = null;
 
   function period() { return periodOf($('#g3-month').value || NS.today().slice(0, 7), $('#g3-ptype').value === 'q'); }
   function periodOf(m, q) {
@@ -169,6 +172,12 @@
     return { A: A, W: W, wk: wk, seller: seller, s32: Object.keys(s32).map(function (k) { return s32[k]; }).filter(function (s) { return s.txv; }) };
   }
   function fromBills() {
+    if (FILE) {
+      var F = FILE.make(period());
+      SELLER = F.seller; S32 = F.s32; WARN = []; WK = null; CARRY = { v: F.A.cf, n: 0, file: 1 };
+      AUTO = JSON.parse(JSON.stringify(F.A));
+      return AUTO;
+    }
     var bz = $('#g3-biz').value, P = period(), r = bills(bz, P);
     SELLER = r.seller; S32 = r.s32; WARN = r.W; WK = r.wk;
     CARRY = carried(bz, P);
@@ -235,9 +244,10 @@
   function drawOpen() {
     var bz = $('#g3-biz').value, op = openOf(bz) || {}, box = $('#g3-open');
     if (!box) { box = document.createElement('fieldset'); box.id = 'g3-open'; box.className = 'g3-g'; $('#g3-form').appendChild(box); }
+    box.hidden = !!FILE;   /* from files: the credit ledger balance is typed once beside the files */
     var cf = $('#g3-form input[data-b="cf"]'), row = cf && cf.closest('.g3-row'), note = $('#g3-cfnote');
     if (row && !note) { note = document.createElement('p'); note.id = 'g3-cfnote'; note.className = 'soft'; row.appendChild(note); }
-    if (note) note.textContent = CARRY && CARRY.n ? t('fx.g3_carry', { from: CARRY.from, v: m(CARRY.v.igst + CARRY.v.cgst + CARRY.v.sgst + CARRY.v.cess) }) : CARRY && CARRY.op ? t('fx.g3_open1') : t('fx.g3_none');
+    if (note) note.textContent = CARRY && CARRY.file ? t('g3f.cfnote') : CARRY && CARRY.n ? t('fx.g3_carry', { from: CARRY.from, v: m(CARRY.v.igst + CARRY.v.cgst + CARRY.v.sgst + CARRY.v.cess) }) : CARRY && CARRY.op ? t('fx.g3_open1') : t('fx.g3_none');
     box.innerHTML = '<legend>' + esc(t('fx.g3_open')) + '</legend><p class="soft">' + esc(t('fx.g3_openh')) + '</p><div class="g3-in">' +
       '<label><span>' + esc(t('fx.g3_om')) + '</span><input id="g3-om" type="month" value="' + esc(op.m || '') + '"></label>' +
       ['igst', 'cgst', 'sgst', 'cess'].map(function (h) { return '<label><span>' + esc(/^g3\./.test(HEADS[h]) ? t(HEADS[h]) : HEADS[h]) + '</span><input inputmode="decimal" data-open="' + h + '" value="' + (num(op[h]) ? r2(num(op[h])) : '') + '"></label>'; }).join('') +
@@ -433,10 +443,11 @@
     return Y;
   }
   function z4() { return { igst: 0, cgst: 0, sgst: 0, cess: 0 }; }
-  function fill9(book, fy) {
+  /* Y0 / gstin0: a year worked out elsewhere (g9files.js: from the person's own GSTR-1, 3B and 2B files, engine/g9core.js year()) */
+  function fill9(book, fy, Y0, gstin0) {
     var need = ['Home', '4 Outward', '5 Outward', '6 ITC availed', '7 ITC Rev', '9 Tax Paid', '17 HSN Outward', '18 HSN Inward'];
     if (need.some(function (n) { return book.sheets.indexOf(n) < 0; })) return Promise.reject(new Error('notutil'));
-    var Y = year9(fy), s = SELLER || {};
+    var Y = Y0 || year9(fy), s = gstin0 ? { gstin: gstin0 } : SELLER || {};
     /* column order differs per table: Table 4 F..J = taxable, central, state, integrated, cess; 6 E..H and 7 D..G = central, state, integrated, cess */
     var put4 = function (S, r, o) { S.set('F' + r, o.txv || 0); S.set('G' + r, o.cgst || 0); S.set('H' + r, o.sgst || 0); S.set('I' + r, o.igst || 0); S.set('J' + r, o.cess || 0); };
     var put6 = function (S, r, o, c0) { var C = c0 === 'D' ? ['D', 'E', 'F', 'G'] : ['E', 'F', 'G', 'H']; S.set(C[0] + r, o.cgst || 0); S.set(C[1] + r, o.sgst || 0); S.set(C[2] + r, o.igst || 0); S.set(C[3] + r, o.cess || 0); };
@@ -506,7 +517,7 @@
       row(t('g3.p.liab'), four(x.L)) + row(t('g3.p.byigst'), [x.use.igst.igst, x.use.cgst.igst, x.use.sgst.igst, 0]) + row(t('g3.p.bycgst'), [x.use.igst.cgst || 0, x.use.cgst.cgst, 0, 0]) +
       row(t('g3.p.bysgst'), [x.use.igst.sgst || 0, 0, x.use.sgst.sgst, 0]) + row(t('g3.p.bycess'), [0, 0, 0, x.use.cess.cess]) +
       row(t('g3.p.left'), four(x.left)) + row(t('g3.p.rcm'), four(x.rcm)) + row(t('g3.p.int'), [V.int.igst, V.int.cgst + V.fee.cgst, V.int.sgst + V.fee.sgst, V.int.cess]) +
-      '</tbody><tfoot>' + row(t('g3.p.cash'), four(x.cash)) + '</tfoot></table></div>' +
+      '</tbody><tfoot>' + row(t('g3.p.cash'), four(x.cash)) + (FILE && FILE.cash ? row(t('g3f.cashbal'), four(FILE.cash)) + row(t('g3f.deposit'), ['igst', 'cgst', 'sgst', 'cess'].map(function (h) { return Math.max(0, r2(x.cash[h] - (FILE.cash[h] || 0))); })) : '') + '</tfoot></table></div>' +
       '<h3>' + esc(t('g3.h.cf')) + '</h3><div class="g1-tw"><table class="g1-t">' + hd + '<tbody>' + row(t('g3.p.avail'), four(x.C)) + row(t('g3.p.cf'), four(x.cf)) + '</tbody></table></div>' +
       work() +
       (S32.length ? '<h3>' + esc(t('g3.h.32')) + '</h3><div class="g1-tw"><table class="g1-t"><tr><th>' + esc(t('g3.c.pos')) + '</th><th class="n">' + esc(t('g3.c.txv')) + '</th><th class="n">IGST</th></tr><tbody>' +
@@ -529,7 +540,7 @@
     if (WK.carried.length) out.push('<p>' + esc(t('g3.k.carried', { n: WK.carried.length })) + '</p><ul class="small">' + WK.carried.slice(0, 40).map(function (d) { return '<li>' + esc((d.no || '—') + ' · ' + (d.buyer && d.buyer.name || '') + ' · ' + (NS.fmtDate ? NS.fmtDate(d.date) : d.date)) + '</li>'; }).join('') + '</ul>');
     return '<h3>' + esc(t('g3.h.work')) + '</h3>' + out.join('');
   }
-  function ident() { return $('#g3-biz').value + '|' + period().id; }
+  function ident() { return (FILE ? 'file:' + (SELLER && SELLER.gstin || '') : $('#g3-biz').value) + '|' + period().id; }
   /* ---------- set-off into the books (WP-4) ---------- */
   var UTS = { '04': 1, '26': 1, '31': 1, '35': 1, '38': 1 };
   function iso(dt) { return dt.getFullYear() + '-' + ('0' + (dt.getMonth() + 1)).slice(-2) + '-' + ('0' + dt.getDate()).slice(-2); }
@@ -540,6 +551,7 @@
     el.textContent = p ? t('ax.posted', { p: P.label, d: NS.fmtDate ? NS.fmtDate(p.date) : p.date }) : '';
   }
   function postSetoff() {
+    if (FILE) { NS.toast(t('g3f.nopost'), 'bad'); return; }
     var bz = $('#g3-biz').value; if (!bz) { NS.toast(t('g3.nobiz'), 'bad'); return; }
     var P = period(), x = setoff(read()), sl = BIZ.filter(function (b) { return key(b.name) === bz; })[0] || SELLER || { name: bz };
     var seller = JSON.parse(JSON.stringify(sl)); delete seller.id; delete seller.created; delete seller.updated;
@@ -578,7 +590,7 @@
     fill(saved ? saved.v : AUTO);
     drawOpen();
     var P3 = period(), bz3 = $('#g3-biz').value, later = saved && DOCS.some(function (d) { return key(d.seller && d.seller.name) === bz3 && d.date >= P3.from && d.date <= P3.to && (d.updated || d.created || 0) > saved.at; });
-    $('#g3-saved').textContent = saved ? t('g3.loaded', { d: new Date(saved.at).toLocaleString('en-IN') }) + (later ? ' ' + t('g3.newer') : '') : '';   /* F3-17 */
+    $('#g3-saved').textContent = FILE && !saved ? t('g3f.from') : saved ? t('g3.loaded', { d: new Date(saved.at).toLocaleString('en-IN') }) + (later ? ' ' + t('g3.newer') : '') : '';   /* F3-17 */
     draw();
     try { localStorage.setItem('ns-g3', JSON.stringify({ biz: $('#g3-biz').value, p: $('#g3-ptype').value, m: $('#g3-month').value, src: srcOf() })); } catch (e) {}
   }
@@ -633,6 +645,10 @@
       else if (d === 'share') NS.sharePdf([NS.gstForm && NS.gstForm.inApp && $('#g3-off .off-sheet') || $('#g3-out')], 'GSTR-3B ' + ((SELLER && SELLER.gstin) || '') + ' ' + period().label, 'a4', 'GSTR-3B ' + period().label, 'GSTR-3B working ' + period().label);
     });
   }
+  /* for g3files.js: work from files, or back to the saved bills */
+  NS.g3 = { period: period, setFile: function (f) { FILE = f || null; var pb = $('[data-do="post"]'); if (pb) pb.hidden = !!FILE; document.documentElement.classList.toggle('g3-filemode', !!FILE); load(true); showPosted(); },
+    fileOn: function () { return !!FILE; }, redraw: function () { if (FILE) load(true); },
+    fill9: function (book, fy, Y, gstin) { return fill9(book, fy, Y, gstin); } };
   if (window.NS_G3_TEST) window.NS_G3_TEST({ fillUtility: function (book, v, P, seller, s32) { return fillUtility(book, v, P, seller, s32); }, json: function (v, P, s32, seller) { S32 = s32 || []; SELLER = seller || null; return portalJson(v, P); }, setoff: setoff, bills: bills, carried: carried, periodOf: periodOf, use: function (docs, meta, m2b) { DOCS = docs; META = meta || {}; M2B = m2b || {}; } });
   if (!root) return;
   /* the official sheet: inside the App it comes first and the boxes fold under it; on the website it follows the working */
