@@ -23,6 +23,13 @@
   var $ = NS.$, $$ = NS.$$, esc = NS.esc, num = NS.num, r2 = NS.r2, t = NS.t, money = NS.money, B = window.NSBooks;
   var root = $('#g3');
   function key(s) { return String(s || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+  /* the business as it is saved now wins over the copy kept on each bill: a GSTIN or state added later in My data (or after an
+     import from other software, which brings no GSTIN of its own) is used at once (owner, 2 Dec 2026) */
+  function withBiz(s, k) {
+    var b = BIZ.filter(function (x) { return key(x && x.name) === k; })[0]; if (!b) return s;
+    var o = Object.assign({}, s || {}); ['name', 'gstin', 'state', 'legal', 'gst', 'addr', 'city', 'pin', 'reg'].forEach(function (f) { if (b[f]) o[f] = b[f]; });
+    return o;
+  }
   function gstinOk(g) { g = String(g || '').trim().toUpperCase(); return g.length === 15 && NS.gstinCheck(g).ok; }
   var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   /* QRMP GSTR-3B due day by state (Notification 76/2020-CT as amended): 22nd for these states, 24th for the rest */
@@ -101,7 +108,7 @@
       if (wk.carried.length) W.push(t('g3.w.carried', { n: wk.carried.length }));
     }
     var inP = mine.filter(function (d) { return d.date >= P.from && d.date <= P.to; });
-    var seller = (inP[0] || mine[0] || {}).seller || null;
+    var seller = FILE ? (inP[0] || mine[0] || {}).seller || null : withBiz((inP[0] || mine[0] || {}).seller || null, bz);
     var byNo = {}; mine.forEach(function (d) { if (d.type === 'invoice' && d.no) byNo[key(d.no)] = d; });
     inP.forEach(function (d) {
       var ty = d.type || 'invoice';
@@ -122,8 +129,8 @@
         var st = B.itemTotals(d);
         add(A, 'd', 'txv', st.taxable); ['igst', 'cgst', 'sgst'].forEach(function (h) { add(A, 'd', h, st[h]); });
         itcIn(d, 'i3', 1, st);
-      } else if (ty === 'voucher' && d.rcm) {   /* S-8: same tax as the books (IGST when the supplier is in another state) */
-        var rc = B.rcmTax ? B.rcmTax(d) : null; if (!rc) return;
+      } else if ((ty === 'voucher' || ty === 'exp' && d.rcmTx) && d.rcm) {   /* S-8: same tax as the books (IGST when the supplier is in another state); exp + rcmTx: a reverse charge bill brought in from other software, with that software's own tax */
+        var rc = ty === 'exp' ? { base: num(d.rcmTx.base), igst: num(d.rcmTx.igst), cgst: num(d.rcmTx.cgst), sgst: num(d.rcmTx.sgst), itc: 'ok' } : B.rcmTax ? B.rcmTax(d) : null; if (!rc || !(rc.igst + rc.cgst + rc.sgst)) return;
         add(A, 'd', 'txv', rc.base); ['igst', 'cgst', 'sgst'].forEach(function (h) { add(A, 'd', h, rc[h]); });
         if (rc.itc === 'ineligible') blkAdd('d2', 1, rc);
         else { blkAdd('i3', 1, rc); if (rc.itc === 'blocked') { blkAdd('r1', 1, rc); ['igst', 'cgst', 'sgst'].forEach(function (h) { wk.blk[h] = r2(wk.blk[h] + rc[h]); }); } }
@@ -180,6 +187,8 @@
     }
     var bz = $('#g3-biz').value, P = period(), r = bills(bz, P);
     SELLER = r.seller; S32 = r.s32; WARN = r.W; WK = r.wk;
+    var ga = $('#g3-ask'), gf = $('#g3-form'); if (!ga && gf) { ga = document.createElement('div'); ga.id = 'g3-ask'; gf.parentNode.insertBefore(ga, gf); }
+    NS.gstinAsk(ga, BIZ.filter(function (x) { return key(x && x.name) === bz; })[0] || null, function () { load(); });
     CARRY = carried(bz, P);
     ['igst', 'cgst', 'sgst', 'cess'].forEach(function (h) { r.A.cf[h] = CARRY.v[h]; });
     AUTO = r.A;
