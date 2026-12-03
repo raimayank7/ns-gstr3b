@@ -245,7 +245,8 @@
       return '<fieldset class="g3-g"><legend>' + esc(t(g[0])) + '</legend>' + g[1].map(function (id) {
         var b = BOX.filter(function (x) { return x[0] === id; })[0];
         return '<div class="g3-row"><div class="g3-lbl">' + esc(t('g3.b.' + id)) + '</div><div class="g3-in">' + b[1].map(function (h) {
-          return '<label><span>' + esc(/^g3\./.test(HEADS[h]) ? t(HEADS[h]) : HEADS[h]) + '</span><input inputmode="decimal" data-b="' + id + '" data-h="' + h + '" value=""></label>';
+          var hl = /^g3\./.test(HEADS[h]) ? t(HEADS[h]) : HEADS[h];
+          return '<label><span>' + esc(hl) + '</span><input inputmode="decimal" data-b="' + id + '" data-h="' + h + '" value="" aria-label="' + esc(t('g3.b.' + id) + ' – ' + hl) + '"></label>';
         }).join('') + '</div></div>';
       }).join('') + '</fieldset>';
     }).join('');
@@ -514,11 +515,15 @@
   function draw() {
     V = read();
     var P = period(), x = setoff(V), s = SELLER || {};
+    /* audit 3 Dec: the ITC card split into available (this period + carried forward), used against tax, and left for next month */
+    var itcAll = r2(x.C.igst + x.C.cgst + x.C.sgst + x.C.cess), itcUsed = 0;
+    Object.keys(x.use || {}).forEach(function (k) { var o = x.use[k] || {}; Object.keys(o).forEach(function (h) { itcUsed += +o[h] || 0; }); }); itcUsed = r2(itcUsed);
     var row = function (lbl, a) { return '<tr><td>' + esc(lbl) + '</td>' + a.map(function (n) { return '<td class="n">' + m(n) + '</td>'; }).join('') + '</tr>'; };
     var hd = '<tr><th></th><th class="n">IGST</th><th class="n">CGST</th><th class="n">SGST/UTGST</th><th class="n">' + esc(t('g3.c.cess')) + '</th></tr>';
     var four = function (o) { return [o.igst || 0, o.cgst || 0, o.sgst || 0, o.cess || 0]; };
     var h = '<div class="g1-print-hd"><b>' + esc(s.name || '') + '</b>' + (s.gstin ? ' · GSTIN ' + esc(s.gstin) : '') + '<br>' + esc(t('g3.for', { p: P.label })) + '</div>' +
-      '<div class="g1-tiles"><div><span>' + esc(t('g3.k.out')) + '</span><b>' + m(x.L.igst + x.L.cgst + x.L.sgst + x.L.cess) + '</b></div><div><span>' + esc(t('g3.k.itc')) + '</span><b>' + m(x.C.igst + x.C.cgst + x.C.sgst + x.C.cess) + '</b></div>' +
+      '<div class="g1-tiles g3-tiles"><div><span>' + esc(t('g3.k.out')) + '</span><b>' + m(x.L.igst + x.L.cgst + x.L.sgst + x.L.cess) + '</b></div><div><span>' + esc(t('g3.k.itc')) + '</span><b>' + m(itcAll) + '</b></div>' +
+      '<div><span>' + esc(t('g3.k.used')) + '</span><b>' + m(itcUsed) + '</b></div><div><span>' + esc(t('g3.k.left')) + '</span><b>' + m(Math.max(0, r2(itcAll - itcUsed))) + '</b></div>' +
       '<div><span>' + esc(t('g3.k.rcm')) + '</span><b>' + m(x.rcm.igst + x.rcm.cgst + x.rcm.sgst + x.rcm.cess) + '</b></div><div class="hi"><span>' + esc(t('g3.k.cash')) + '</span><b>' + m(x.total) + '</b></div>' +
       '<div><span>' + esc(t('g3.k.due')) + '</span><b>' + esc(due(P)) + '</b></div></div>' +
       (WARN.length ? '<div class="callout g1-warn"><b>' + esc(t('g3.check')) + '</b><ul>' + WARN.slice(0, 30).map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div>' : '') +
@@ -603,14 +608,34 @@
     draw();
     try { localStorage.setItem('ns-g3', JSON.stringify({ biz: $('#g3-biz').value, p: $('#g3-ptype').value, m: $('#g3-month').value, src: srcOf() })); } catch (e) {}
   }
+  /* audit 3 Dec (owner's screen): one main button (Download JSON) with Save and Print beside it, everything else in More; the
+     GSTR-9 buttons under their own heading inside More; the month box says "any month of the quarter" only for a quarter */
+  function monthLbl() { var l = $('label[for="g3-month"]'), q = $('#g3-ptype') && $('#g3-ptype').value === 'q'; if (l) { l.removeAttribute('data-i18n'); l.textContent = q ? t('g1.month') : t('g3.monthone'); } }
+  function tidy() {
+    var row = $('#g3 .g1-files .row'); if (!row || $('.g3-more', row)) return;
+    var keep = ['json', 'save', 'print'], more = document.createElement('details'); more.className = 'g3-more';
+    more.innerHTML = '<summary class="btn" data-ic="more">' + esc(t('g3.more')) + '</summary><div class="g3-menu" role="group"></div>';
+    var menu = $('.g3-menu', more), g9 = [];
+    [].slice.call(row.children).forEach(function (b) {
+      var d = b.getAttribute && b.getAttribute('data-do');
+      if (keep.indexOf(d) >= 0) { if (d === 'json') { b.classList.add('primary'); row.insertBefore(b, row.firstChild); } else b.classList.remove('primary', 'pri'); return; }
+      if (d === 'g9' || d === 'g9own') { g9.push(b); return; }
+      b.classList.remove('primary', 'pri'); menu.appendChild(b);
+    });
+    if (g9.length) { var h = document.createElement('p'); h.className = 'g3-mh'; h.textContent = t('g3.annual'); menu.appendChild(h); g9.forEach(function (b) { menu.appendChild(b); }); }
+    row.appendChild(more);
+    document.addEventListener('ns-lang', function () { monthLbl(); var sm = $('.g3-more>summary'); if (sm) sm.textContent = t('g3.more'); var mh = $('.g3-mh'); if (mh) mh.textContent = t('g3.annual'); });
+    document.addEventListener('click', function (e) { if (more.open && !more.contains(e.target)) more.open = false; });
+    monthLbl();
+  }
   function start() {
     form();
     /* WP-4: the set-off button next to Save, and a line saying whether this period is in the books */
     var sv0 = $('[data-do="save"]');
     if (sv0 && !$('[data-do="post"]')) sv0.insertAdjacentHTML('afterend', '<button type="button" class="btn" data-do="post" data-i18n="ax.post">' + esc(t('ax.post')) + '</button>');
-    if (sv0 && !$('[data-do="util"]')) sv0.insertAdjacentHTML('beforebegin', '<button type="button" class="btn pri" data-do="util" data-ic="xls" title="Fills the official GSTR-3B Offline Utility of gst.gov.in with these figures and saves it as a new file">Fill the GST Offline Utility (Excel)</button><button type="button" class="btn sm" data-do="utilown" data-noic title="Choose a newer GSTR-3B Offline Utility downloaded from gst.gov.in">Change template file</button><span class="soft xl-tpl" data-tpl="gstr3b"></span>');
+    if (sv0 && !$('[data-do="util"]')) sv0.insertAdjacentHTML('beforebegin', '<button type="button" class="btn pri" data-do="util" data-ic="xls" title="Fills the official GSTR-3B Offline Utility of gst.gov.in with these figures and saves it as a new file">Fill the GST Offline Utility (Excel)</button><button type="button" class="btn sm" data-do="utilown" data-noic title="Choose a newer GSTR-3B Offline Utility downloaded from gst.gov.in">Change the GSTR-3B Excel template</button><span class="soft xl-tpl" data-tpl="gstr3b"></span>');
     showTpl();
-    if (sv0 && !$('[data-do="g9"]')) sv0.insertAdjacentHTML('beforebegin', '<button type="button" class="btn" data-do="g9" data-ic="xls" title="The annual return: fills the official GSTR-9 Offline Tool for the financial year of the chosen month">Fill GSTR-9 annual (Excel)</button><button type="button" class="btn sm" data-do="g9own" data-noic>Change template file</button>');
+    if (sv0 && !$('[data-do="g9"]')) sv0.insertAdjacentHTML('beforebegin', '<button type="button" class="btn" data-do="g9" data-ic="xls" title="The annual return: fills the official GSTR-9 Offline Tool for the financial year of the chosen month">Fill GSTR-9 annual (Excel)</button><button type="button" class="btn sm" data-do="g9own" data-noic>Change the GSTR-9 Excel template</button>');
     if (sv0 && !$('[data-do="json"]')) sv0.insertAdjacentHTML('beforebegin', '<button type="button" class="btn pri" data-do="json" data-ic="download" title="File to upload on the GST portal (Returns › GSTR-3B › Prepare Offline)">Download JSON for the GST portal</button>');   /* data-i18n: the language pack may arrive after this */
     var sd0 = $('#g3-saved'); if (sd0 && !$('#g3-posted')) sd0.insertAdjacentHTML('afterend', '<p class="soft" id="g3-posted" aria-live="polite"></p>');
     document.addEventListener('ns-lang', function () { var b = $('[data-do="post"]'); if (b) b.textContent = t('ax.post'); showPosted(); });
@@ -631,7 +656,10 @@
       $('#g3-status').textContent = t(NSStore.mode() === 'vault' ? 'g1.vault' : 'g1.local', { n: DOCS.length });
       load(); showPosted();
     }).catch(function () { $('#g3-status').textContent = t('g1.fail'); });
-    root.addEventListener('change', function (e) { if (e.target.closest('.g1-ctl')) { load(); showPosted(); } });
+    tidy();
+    root.addEventListener('change', function (e) { if (e.target.closest('.g1-ctl')) { load(); showPosted(); monthLbl(); } });
+    root.addEventListener('focusout', function (e) { var i = e.target; if (i.matches && i.matches('#g3-form input[data-b]') && String(i.value).trim() !== '') { var v = num(i.value); i.value = money(v, false); } });
+    root.addEventListener('focusin', function (e) { var i = e.target; if (i.matches && i.matches('#g3-form input[data-b]') && i.value) i.value = String(num(i.value)); });
     root.addEventListener('input', function (e) { if (e.target.matches('#g3-form input[data-b]')) { e.target.classList.add('typed'); draw(); } });
     root.addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
@@ -664,7 +692,7 @@
   (function offBox() {
     var tool = $('#g3'), grid = tool && $('.g3-grid', tool); if (!grid || $('#g3-off')) return;
     var d = document.createElement('section'); d.id = 'g3-off'; d.className = 'off-box'; d.setAttribute('aria-label', 'Form GSTR-3B');
-    if (NS.gstForm && NS.gstForm.inApp) { grid.parentNode.insertBefore(d, grid); NS.gstForm.fold(grid); } else grid.parentNode.insertBefore(d, grid.nextSibling);
+    var res = $('.g3-res', grid); if (res) res.appendChild(d); else grid.parentNode.insertBefore(d, grid.nextSibling);   /* audit 3 Dec: figures first; the summary, then the printed form beside them (from 1400 px) or under them */
   })();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
