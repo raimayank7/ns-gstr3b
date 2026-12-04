@@ -187,7 +187,7 @@
     }
     var bz = $('#g3-biz').value, P = period(), r = bills(bz, P);
     SELLER = r.seller; S32 = r.s32; WARN = r.W; WK = r.wk;
-    var ga = $('#g3-ask'), gf = $('#g3-form'); if (!ga && gf) { ga = document.createElement('div'); ga.id = 'g3-ask'; gf.parentNode.insertBefore(ga, gf); }
+    var ga = $('#g3-ask'), gf = (NS.gstForm && NS.gstForm.inApp && $('#g3-off')) || $('#g3-form'); if (!ga && gf) { ga = document.createElement('div'); ga.id = 'g3-ask'; gf.parentNode.insertBefore(ga, gf); }   /* in the App the boxes are folded: the GSTIN question goes above the form */
     NS.gstinAsk(ga, BIZ.filter(function (x) { return key(x && x.name) === bz; })[0] || null, function () { load(); });
     CARRY = carried(bz, P);
     ['igst', 'cgst', 'sgst', 'cess'].forEach(function (h) { r.A.cf[h] = CARRY.v[h]; });
@@ -642,6 +642,7 @@
     document.addEventListener('ns-lang', function () { var v = read(); form(); fill(v); drawOpen(); draw(); });   /* the language pack can arrive after the first drawing */
     var pt0 = $('#g3-ptype'), f0 = pt0 && pt0.closest('.f');
     if (f0 && !$('#g3-src')) f0.insertAdjacentHTML('afterend', '<div class="f"><label for="g3-src" data-i18n="g3.src">' + esc(t('g3.src')) + '</label><select id="g3-src"><option value="2b" data-i18n="g3.src2b">' + esc(t('g3.src2b')) + '</option><option value="bills" data-i18n="g3.srcb">' + esc(t('g3.srcb')) + '</option></select></div>');
+    function readAll() {
     NSStore.ready().then(function () { return Promise.all([NSStore.list('doc'), NSStore.list('biz'), NSStore.meta('gstr3b'), NSStore.meta('gstr2b')]); }).then(function (x) {
       DOCS = (x[0] || []).map(function (d) { return window.NSBooks && NSBooks.asInvoice ? NSBooks.asInvoice(d) : d; });   /* export invoices (F3-10) */ BIZ = x[1] || []; META = x[2] || {}; M2B = x[3] || {};
       var seen = {}, bl = [];
@@ -656,6 +657,10 @@
       $('#g3-status').textContent = t(NSStore.mode() === 'vault' ? 'g1.vault' : 'g1.local', { n: DOCS.length });
       load(); showPosted();
     }).catch(function () { $('#g3-status').textContent = t('g1.fail'); });
+    }
+    readAll();
+    /* the data home can answer after the page gave up waiting (big books, several NSBiz screens open): read again when it does (owner 4 Dec 2026) */
+    document.addEventListener('ns-data', function () { if (!DOCS.length && !FILE) readAll(); });
     tidy();
     root.addEventListener('change', function (e) { if (e.target.closest('.g1-ctl')) { load(); showPosted(); monthLbl(); } });
     root.addEventListener('focusout', function (e) { var i = e.target; if (i.matches && i.matches('#g3-form input[data-b]') && String(i.value).trim() !== '') { var v = num(i.value); i.value = money(v, false); } });
@@ -692,6 +697,16 @@
   (function offBox() {
     var tool = $('#g3'), grid = tool && $('.g3-grid', tool); if (!grid || $('#g3-off')) return;
     var d = document.createElement('section'); d.id = 'g3-off'; d.className = 'off-box'; d.setAttribute('aria-label', 'Form GSTR-3B');
+    if (NS.gstForm && NS.gstForm.inApp) {   /* inside the App, like GSTR-1 (owner 4 Dec 2026): buttons, the short summary and the official form first; the boxes fold under them */
+      var files = $('.g1-files', grid), out = $('#g3-out', grid), help = $('.g3-help', tool), boxes = $('#g3-boxes', grid);
+      if (files) grid.parentNode.insertBefore(files, grid);
+      if (out) grid.parentNode.insertBefore(out, grid);
+      grid.parentNode.insertBefore(d, grid);
+      if (help) grid.insertBefore(help, grid.firstChild);
+      if (boxes) grid.appendChild(boxes);
+      NS.gstForm.fold(grid, t('g3.fold'));
+      return;
+    }
     var res = $('.g3-res', grid); if (res) res.appendChild(d); else grid.parentNode.insertBefore(d, grid.nextSibling);   /* audit 3 Dec: figures first; the summary, then the printed form beside them (from 1400 px) or under them */
   })();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
