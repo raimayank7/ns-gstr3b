@@ -265,13 +265,17 @@
     var stax = function (x) { return x.kind === 'cn' ? -tax(x) : tax(x); };
     var inRange = function (d) { return (!from || (d && d >= from)) && (!to || (d && d <= to)); };
     two = (two || []).filter(function (x) { return x.sec !== 'isd'; });
-    var used = {}, res = { ok: [], diff: [], numdiff: [], only2b: [], onlybooks: [], noitc: [], nofile: [], t2b: 0, tbooks: 0, tok: 0 };
+    var used = {}, res = { ok: [], diff: [], numdiff: [], only2b: [], onlybooks: [], noitc: [], nofile: [], sugg: [], t2b: 0, tbooks: 0, tok: 0 };
     var idx = {}; mine.forEach(function (b, i) { var k = b.gstin + '|' + b.kind + '|' + nkey(b.no); (idx[k] = idx[k] || []).push(i); });
+    /* pairs the person joined by hand ("Use this match"): 2B line key -> bill key (pairKey); used first, marked byYou */
+    var pairs = opts.pairs || {}, byKey = {}, forced = {};
+    mine.forEach(function (b, i) { var k = pairKey(b); if (byKey[k] == null) byKey[k] = i; });
+    two.forEach(function (x, j) { var bk = pairs[pairKey(x)], i = bk != null ? byKey[bk] : null; if (i != null && !used[i]) { used[i] = 1; forced[j] = i; } });
     var bySup = {}; mine.forEach(function (b, i) { (bySup[b.gstin + '|' + b.kind] = bySup[b.gstin + '|' + b.kind] || []).push(i); });
-    two.forEach(function (x) {
+    two.forEach(function (x, j) {
       res.t2b += x.itc ? stax(x) : 0;
       if (!x.itc) res.noitc.push(x);
-      var k = x.gstin + '|' + x.kind + '|' + nkey(x.no), hit = (idx[k] || []).filter(function (i) { return !used[i]; })[0];
+      var k = x.gstin + '|' + x.kind + '|' + nkey(x.no), hit = forced[j] != null ? forced[j] : (idx[k] || []).filter(function (i) { return !used[i]; })[0], mark = forced[j] != null;
       if (hit == null) {
         if (nd) {   /* same supplier, same tax and taxable value, another number: the one with the same date first */
           var c = (bySup[x.gstin + '|' + x.kind] || []).filter(function (i) { var b = mine[i]; return !used[i] && Math.abs(tax(b) - tax(x)) <= tol && Math.abs(Math.abs(b.txv) - Math.abs(x.txv)) <= tol; });
@@ -282,8 +286,8 @@
       }
       used[hit] = 1;
       var b = mine[hit], dt = Math.abs(Math.abs(b.txv) - Math.abs(x.txv)), dx = Math.abs(tax(b) - tax(x)), dh = Math.abs(Math.abs(b.igst) - Math.abs(x.igst)) > tol;
-      if (dt <= tol && dx <= tol && !dh && (b.date === x.date || !x.date || !b.date)) { res.ok.push({ b: b, x: x }); res.tok += x.itc ? stax(x) : 0; }
-      else res.diff.push({ b: b, x: x, why: [dt > tol || dx > tol ? 'amt' : '', dh && dx <= tol ? 'head' : '', b.date !== x.date && x.date && b.date ? 'date' : ''].filter(Boolean) });
+      if (dt <= tol && dx <= tol && !dh && (b.date === x.date || !x.date || !b.date)) { res.ok.push(mark ? { b: b, x: x, byYou: 1 } : { b: b, x: x }); res.tok += x.itc ? stax(x) : 0; }
+      else res.diff.push({ b: b, x: x, byYou: mark ? 1 : 0, why: [dt > tol || dx > tol ? 'amt' : '', dh && dx <= tol ? 'head' : '', b.date !== x.date && x.date && b.date ? 'date' : ''].filter(Boolean) });
     });
     mine.forEach(function (b, i) { if (!inRange(b.date)) return; if (!used[i]) res.onlybooks.push(b); res.tbooks += stax(b); });
     var in2b = {}; two.forEach(function (x) { in2b[x.gstin] = 1; });
@@ -291,7 +295,42 @@
     res.onlybooks.forEach(function (b) { if (b.gstin && !in2b[b.gstin]) { var s = sup[b.gstin] || (sup[b.gstin] = { gstin: b.gstin, name: b.name, n: 0, tax: 0 }); s.n++; s.tax = r2(s.tax + tax(b)); } });
     res.nofile = Object.keys(sup).map(function (k) { return sup[k]; });
     res.t2b = r2(res.t2b); res.tbooks = r2(res.tbooks); res.tok = r2(res.tok); res.tax = tax;
+    res.sugg = suggest(res, tax);
     return res;
+  }
+  /* a 2B line or a bill as one short key, for pairs the person joins by hand: GSTIN, kind, number, date */
+  function pairKey(x) { return g15(x.gstin) + '|' + x.kind + '|' + nkey(x.no) + '|' + (x.date || ''); }
+  /* the running number in a bill number: "INV/26-27/0045" -> "45" (the last group of digits, leading zeros dropped) */
+  function lastNum(no) { var m = String(no || '').match(/(\d+)\D*$/); return m ? m[1].replace(/^0+/, '') : ''; }
+  function days(a, b) { return Math.abs((Date.parse(a) - Date.parse(b)) / 864e5); }
+  /* "probably this bill": a line only in 2B and a bill only in the books, same supplier GSTIN and kind, that look like one bill:
+     - same running number written another way (INV/045 and 45) with the amount close (within Re 1 or 2%) or the date within 15 days;
+     - same amount (taxable and tax within Re 1) with another number, when "Bill number differs" is off or the allowed difference is Re 0;
+     - same number with the amount a little off. Each line and bill is offered once, the closest first. Nothing changes until the
+     person taps "Use this match" or "Correct my bill number". why: no (number written differently), amt (amount), date. */
+  function suggest(res, tax) {
+    var out = [], cand = [], B2 = res.onlybooks, grp = {};
+    B2.forEach(function (b, i) { var k = g15(b.gstin) + '|' + b.kind; (grp[k] = grp[k] || []).push(i); });
+    res.only2b.forEach(function (x, j) {
+      if (!x.gstin) return;
+      (grp[g15(x.gstin) + '|' + x.kind] || []).forEach(function (i) {
+        var b = B2[i];
+        var sameNo = nkey(b.no) === nkey(x.no) && nkey(b.no) !== '', ln = lastNum(b.no), alike = sameNo || (ln && ln === lastNum(x.no)) ||
+          (nkey(b.no).length >= 3 && nkey(x.no).length >= 3 && (nkey(b.no).indexOf(nkey(x.no)) >= 0 || nkey(x.no).indexOf(nkey(b.no)) >= 0));
+        var dt = Math.abs(Math.abs(b.txv) - Math.abs(x.txv)), dx = Math.abs(tax(b) - tax(x)), big = Math.max(Math.abs(x.txv), Math.abs(b.txv));
+        var same = dt <= 1 && dx <= 1, close = dt <= Math.max(1, big * 0.02) && dx <= Math.max(1, tax(x) * 0.02 + 1);
+        var dd = b.date && x.date ? days(b.date, x.date) : 0, near = dd <= 15;
+        var ok = alike ? (same || close || near) && (close || near) : same && near;
+        if (!ok) return;
+        var why = [sameNo ? '' : 'no', same ? '' : 'amt', b.date && x.date && b.date !== x.date ? 'date' : ''].filter(Boolean);
+        if (!why.length) return;
+        cand.push({ j: j, i: i, s: (alike ? 4 : 0) + (sameNo ? 2 : 0) + (same ? 3 : close ? 1 : 0) + (dd === 0 ? 2 : near ? 1 - dd / 30 : 0), why: why });
+      });
+    });
+    cand.sort(function (a, b) { return b.s - a.s; });
+    var uj = {}, ui = {};
+    cand.forEach(function (c) { if (uj[c.j] || ui[c.i]) return; uj[c.j] = ui[c.i] = 1; out.push({ x: res.only2b[c.j], b: B2[c.i], why: c.why }); });
+    return out;
   }
 
   /* ---------- supplier follow-up: one entry per supplier, never sent by itself ---------- */
@@ -329,7 +368,7 @@
     var lists = {
       diff: [H2].concat(res.diff.map(pair)), only2b: [H1.concat([W('g2.c.itc')])].concat(res.only2b.map(function (x) { return one(x).concat([x.itc ? 'Y' : 'N']); })),
       onlybooks: [H1].concat(res.onlybooks.map(one)), nofile: [[W('g2.c.sup'), 'GSTIN', W('g2.c.bills'), W('g2.c.tax')]].concat(res.nofile.map(function (s) { return [s.name, s.gstin, s.n, s.tax]; })),
-      numdiff: [H2].concat(res.numdiff.map(pair)), noitc: [H1.concat([W('g2.c.rsn')])].concat(res.noitc.map(function (x) { return one(x).concat([x.rsn || '']); })), ok: [H2].concat(res.ok.map(pair))
+      numdiff: [H2].concat(res.numdiff.map(pair)), sugg: [H2].concat((res.sugg || []).map(pair)), noitc: [H1.concat([W('g2.c.rsn')])].concat(res.noitc.map(function (x) { return one(x).concat([x.rsn || '']); })), ok: [H2].concat(res.ok.map(pair))
     };
     var sum = [[W('g2.x.what'), W('g2.x.val')], [W('g2.x.gstin'), info.gstin || ''], [W('g2.x.period'), info.period || ''], [W('g2.x.regsrc'), info.src || ''], [W('g2.x.made'), info.date || ''], ['', ''],
       [W('g2.k.2b'), res.t2b], [W('g2.k.books'), res.tbooks], [W('g2.k.ok'), res.tok], ['', '']];
@@ -339,7 +378,7 @@
     ORDER.forEach(function (id) { out.push([W('g2.s.' + id).slice(0, 31).replace(/[\\\/?*\[\]:]/g, ' '), lists[id]]); });
     return { sheets: out, lists: lists };
   }
-  var ORDER = ['diff', 'only2b', 'onlybooks', 'nofile', 'numdiff', 'noitc', 'ok'];
+  var ORDER = ['diff', 'sugg', 'only2b', 'onlybooks', 'nofile', 'numdiff', 'noitc', 'ok'];
 
   /* ---------- sample files (made up; names say "Sample") ---------- */
   function gst(state, pan, ent) { var g = state + pan + ent + 'Z'; return g + gstinCheck(g); }
@@ -388,6 +427,6 @@
   }
 
   var API = { read2b: read2b, read2bSheets: read2bSheets, join: join, range: range, register: register, tally: tally, layout: layout, fieldOf: fieldOf, FIELDS: FIELDS, sig: sig,
-    match: match, followUp: followUp, message: message, report: report, ORDER: ORDER, sample: sample, csv: csv, readCsv: readCsv, gstinOk: gstinOk, nkey: nkey, iso: iso };
+    match: match, followUp: followUp, message: message, report: report, ORDER: ORDER, sample: sample, csv: csv, readCsv: readCsv, gstinOk: gstinOk, nkey: nkey, iso: iso, pairKey: pairKey, suggest: suggest, lastNum: lastNum };
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else G.NSG2 = API;
 })(typeof window !== 'undefined' ? window : this);
