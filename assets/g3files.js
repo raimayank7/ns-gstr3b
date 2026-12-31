@@ -85,7 +85,7 @@
     if (names.some(function (n) { return /^(b2b,sez,de|b2cs|b2cl|exemp|cdnur)$/.test(n); })) return 'g1';
     var top = f.sheets.map(function (s) { return (s.rows || []).slice(0, 8).map(function (r) { return (r || []).join(' '); }).join(' '); }).join(' ').toLowerCase();
     if (/gstr-?2b/.test(top) || names.indexOf('b2b') >= 0 && /gstin of (the )?supplier/.test(top) && /itc avail/.test(top)) return '2b';
-    var w = (f.name + ' ' + names.join(' ') + ' ' + top);
+    var w = (f.name + ' ' + names.join(' ') + ' ' + top).toLowerCase();
     return /purchase|supplier|vendor|inward|creditor/.test(w) && !/sales? register|customer|buyer/.test(w) ? 'preg' : 'sreg';
   }
   function add(list) {
